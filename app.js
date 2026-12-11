@@ -30,6 +30,27 @@
     var dd = Math.round(Number(c.days));
     return { days: dd >= 1 && dd <= 31 ? dd : 30, hpd: n(c.hpd, 8, 24), mulN: n(c.mulN, 1, 10), mulS: n(c.mulS, 1.5, 10), ob: fl(c.ob), oa: fl(c.oa), lb: fl(c.lb), la: fl(c.la) };
   }
+  function normSaved(m) {
+    var r = {}, n = 0;
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return r;
+    Object.keys(m).forEach(function (k) {
+      if (n > 5000 || !/^\d{4}-(0[1-9]|1[0-2])\|.{1,40}$/.test(k)) return;
+      var v = m[k]; if (!v || typeof v !== 'object') return; var o = {}, ok = true;
+      ['wd', 'cl', 'al', 'hr', 'sp', 'to', 'ts', 'ad', 'adv', 'ded', 'ov'].forEach(function (f) { var x = Number(v[f]); if (!isFinite(x) || v[f] === '' || v[f] === null) ok = false; else o[f] = x; });
+      if (ok) { o.at = typeof v.at === 'string' ? v.at.slice(0, 30) : ''; r[k] = o; n++; }
+    });
+    return r;
+  }
+  function normHide(m) {
+    var r = {};
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return r;
+    Object.keys(m).forEach(function (k) {
+      if (!/^(att|sal)\|\d{4}-(0[1-9]|1[0-2])$/.test(k) || !Array.isArray(m[k])) return;
+      var l = m[k].filter(function (x) { return typeof x === 'string' && x.length > 0 && x.length <= 40; }).slice(0, 500);
+      if (l.length) r[k] = l;
+    });
+    return r;
+  }
   function normEdits(m) {
     var r = {}, n = 0;
     if (!m || typeof m !== 'object' || Array.isArray(m)) return r;
@@ -247,6 +268,8 @@
         st.salaryDate = isDate(String(st.salaryDate || '')) ? String(st.salaryDate) : '';
         st.salaryCalc = normCalc(st.salaryCalc);
         st.reportEdits = normEdits(st.reportEdits);
+        st.salSaved = normSaved(st.salSaved);
+        st.reportHide = normHide(st.reportHide);
         st.voucher = normVoucher(st.voucher);
         return st;
       }
@@ -1104,13 +1127,16 @@
       '<div style="margin-top:12px"><button type="button" class="btn btn-primary" data-action="sal-unlock">Unlock</button></div></div></div>';
   }
   function lastDayOf(mon) { var p = mon.split('-').map(Number); return mon + '-' + pad(new Date(p[0], p[1], 0).getDate()); }
+  function finalRound(x) { return x < 0 ? r2(x) : roundRule(x); }
+  function savedOf(mon, id) { var s = db.appSettings.salSaved; return s && s[mon + '|' + id] ? s[mon + '|' + id] : null; }
+  function hiddenOf(kind, mon) { var h = db.appSettings.reportHide && db.appSettings.reportHide[kind + '|' + mon]; return Array.isArray(h) ? h : []; }
+  function repList(kind, mon, forSalary) { var h = hiddenOf(kind, mon); return repEmployees(mon, forSalary).filter(function (e) { return h.indexOf(e.id) < 0; }); }
   function roundRule(x) { var f = Math.floor(x + 1e-9), fr = x - f; return fr >= 0.9 - 1e-9 ? f + 1 : f; }
   function sn(id) { return parseFloat($('#' + id).value) || 0; }
   function fm(n) { return Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 }); }
   function salPending(coll, empId, mon) {
-    var end = lastDayOf(mon);
     return db[coll].filter(function (x) {
-      return x.employeeId === empId && String(x.date) <= end && !(coll === 'advances' ? isCleared(x) : dedCleared(x));
+      return x.employeeId === empId && !(coll === 'advances' ? isCleared(x) : dedCleared(x));
     }).sort(function (a, b) { return String(a.date).localeCompare(String(b.date)) || String(a.createdAt || a.id).localeCompare(String(b.createdAt || b.id)); });
   }
   function renderSalary() {
@@ -1230,31 +1256,38 @@
     $('#sal-allow').value = e.allowance === '' || e.allowance == null ? '' : e.allowance;
     $('#sal-leave').value = r2(A.leave + after); $('#sal-otn').value = A.normal; $('#sal-ots').value = A.special;
     $('#sal-adv').value = sumAdv(pa); $('#sal-ded').value = sumAdv(pd);
+    var sv = savedOf(mon, id);
+    if (sv) { $('#sal-leave').value = r2(cfg.days - sv.wd); $('#sal-otn').value = sv.hr; $('#sal-ots').value = sv.sp; $('#sal-adv').value = sv.adv; $('#sal-ded').value = sv.ded; }
     note.textContent = 'Fetched for ' + monthLabel(mon) + ' from the Attendance Sheet (' + fm(A.leave) + ' leave day(s), ' + fm(A.normal) + ' normal OT hr, ' + fm(A.special) + ' special OT hr), ' + pa.length + ' pending advance(s), ' + pd.length + ' pending deduction(s). ' +
-      (after ? 'Leaving date ' + fmtDate(e.leavingDate) + ': ' + after + ' day(s) after it are counted as not worked. ' : '') + (e.salary === '' || e.salary == null ? 'Base salary not set — enter it below or save it in the list. ' : '') + 'Special OT = ' + db.appSettings.labels.sunday + ' + other OT types.';
-    salCalc();
+      (after ? 'Leaving date ' + fmtDate(e.leavingDate) + ': ' + after + ' day(s) after it are counted as not worked. ' : '') + (e.salary === '' || e.salary == null ? 'Base salary not set — enter it below or save it in the list. ' : '') + 'Special OT = ' + db.appSettings.labels.sunday + ' + other OT types.' + (sv ? ' SAVED values of this month are shown (they are used in the Salary Report and Vouchers).' : '');
+    salCalc(); if (sv) { ui.salApplied = true; salCalc(); }
   }
   function salPendInfo() {
     var id = $('#sal-emp').value, mon = $('#sal-month').value; if (!id || !vm(mon)) return { a: 0, d: 0 };
     var a = sumAdv(salPending('advances', id, mon)), d = sumAdv(salPending('deductions', id, mon));
-    $('#sal-advinfo').textContent = 'Pending (Not Cleared) advance: ' + fm(a);
-    $('#sal-dedinfo').textContent = 'Pending (Not Cleared) deductions: ' + fm(d);
+    $('#sal-advinfo').textContent = 'Not Cleared advance (all dates): ' + fm(a);
+    $('#sal-dedinfo').textContent = 'Not Cleared deductions (all dates): ' + fm(d);
     return { a: a, d: d };
+  }
+  function salVals() {
+    var cfg = normCalc(db.appSettings.salaryCalc), DAYS = cfg.days, base = sn('sal-base'), otN = sn('sal-otn'), otS = sn('sal-ots'), allow = sn('sal-allow'), leave = sn('sal-leave'), adv = sn('sal-adv'), ded = sn('sal-ded');
+    var hpd = cfg.hpd, mN = cfg.mulN, mS = cfg.mulS;
+    var perDay = ((cfg.lb ? base : 0) + (cfg.la ? allow : 0)) / DAYS, perHour = ((cfg.ob ? base : 0) + (cfg.oa ? allow : 0)) / DAYS / hpd, rN = perHour * mN, rS = perHour * mS;
+    var aN = otN * rN, aS = otS * rS, lDed = leave * perDay, worked = Math.max(0, DAYS - leave);
+    var lDedB = cfg.lb ? leave * base / DAYS : 0, lDedA = cfg.la ? leave * allow / DAYS : 0, allowC = Math.max(0, r2(allow - lDedA));
+    var cleared = Math.max(0, r2(base - lDedB)), totOT = r2(aN + aS), netRaw = r2(cleared + allowC + totOT - adv - ded), net = finalRound(netRaw);
+    return { cfg: cfg, DAYS: DAYS, base: base, otN: otN, otS: otS, allow: allow, leave: leave, adv: adv, ded: ded, hpd: hpd, perDay: perDay, rN: rN, rS: rS, aN: aN, aS: aS, lDed: lDed, worked: worked, allowC: allowC, cleared: cleared, totOT: totOT, netRaw: netRaw, net: net };
   }
   function salCalc() {
     var box = $('#sal-result'), id = $('#sal-emp').value, mon = $('#sal-month').value;
     if (!ui.salUnlocked) { box.innerHTML = ''; return; }
     var pend = salPendInfo();
     if (!id || !vm(mon)) { box.innerHTML = '<div class="card"><div class="card-body"><p class="hint">Pick an employee and month to see the salary breakdown.</p></div></div>'; return; }
-    var cfg = normCalc(db.appSettings.salaryCalc), DAYS = cfg.days, base = sn('sal-base'), otN = sn('sal-otn'), otS = sn('sal-ots'), allow = sn('sal-allow'), leave = sn('sal-leave'), adv = sn('sal-adv'), ded = sn('sal-ded');
-    var hpd = cfg.hpd, mN = cfg.mulN, mS = cfg.mulS;
-    var perDay = ((cfg.lb ? base : 0) + (cfg.la ? allow : 0)) / DAYS, perHour = ((cfg.ob ? base : 0) + (cfg.oa ? allow : 0)) / DAYS / hpd, rN = perHour * mN, rS = perHour * mS;
-    var aN = otN * rN, aS = otS * rS, lDed = leave * perDay, worked = Math.max(0, DAYS - leave);
-    var lDedB = cfg.lb ? leave * base / DAYS : 0, lDedA = cfg.la ? leave * allow / DAYS : 0, allowC = Math.max(0, roundRule(allow - lDedA));
-    var cleared = Math.max(0, roundRule(base - lDedB)), totOT = roundRule(aN + aS), net = cleared + allowC + totOT - adv - ded;
+    var S = salVals(), cfg = S.cfg, DAYS = S.DAYS, base = S.base, otN = S.otN, otS = S.otS, allow = S.allow, leave = S.leave, adv = S.adv, ded = S.ded;
+    var hpd = S.hpd, perDay = S.perDay, rN = S.rN, rS = S.rS, aN = S.aN, aS = S.aS, lDed = S.lDed, worked = S.worked, allowC = S.allowC, cleared = S.cleared, totOT = S.totOT, net = S.net;
     var warns = [];
-    if (adv > pend.a + 0.001) warns.push('Advance cut (' + fm(adv) + ') is more than the pending advance (' + fm(pend.a) + ').');
-    if (ded > pend.d + 0.001) warns.push('Deduction cut (' + fm(ded) + ') is more than the pending deductions (' + fm(pend.d) + ').');
+    if (!ui.salApplied && adv > pend.a + 0.001) warns.push('Advance cut (' + fm(adv) + ') is more than the pending advance (' + fm(pend.a) + ').');
+    if (!ui.salApplied && ded > pend.d + 0.001) warns.push('Deduction cut (' + fm(ded) + ') is more than the pending deductions (' + fm(pend.d) + ').');
     if (net < 0) warns.push('Deductions are more than the earnings — net salary is negative.');
     if (!base) warns.push('Base salary is 0 — enter it above.');
     function R(l, q, r, a, cls, b) { return ['<span' + (b ? ' style="font-weight:700"' : '') + '>' + l + '</span>', q, r, '<span class="' + cls + '">' + (b ? '<strong>' + a + '</strong>' : a) + '</span>']; }
@@ -1270,14 +1303,15 @@
       R('Advance cut', '-', '-', '- ' + fm(adv), 'minus', false),
       R('Deduction cut', '-', '-', '- ' + fm(ded), 'minus', false)
     ];
+    if (Math.abs(S.net - S.netRaw) > 0.001) rows.push(R('Round-off (.90 and above up, below dropped)', fm(S.netRaw), '-', (S.net > S.netRaw ? '+ ' : '- ') + fm(Math.abs(S.net - S.netRaw)), S.net > S.netRaw ? 'plus' : 'minus', false));
     var e = db.employees.find(function (x) { return x.id === id; });
     box.innerHTML = cardOf('Salary Breakdown', esc(e ? e.name : '') + ' · ' + esc(monthLabel(mon)),
       '<div class="card-body"><div class="sal-rates"><div><small>Per Day</small><b>' + fm(perDay) + '</b></div><div><small>Normal OT / hr</small><b>' + fm(rN) + '</b></div><div><small>Special OT / hr</small><b>' + fm(rS) + '</b></div></div>' +
       tbl(['Item', 'Qty', 'Rate', 'Amount'], rows) +
       '<div class="sal-net"><span>Net Salary</span><b class="' + (net < 0 ? 'minus' : '') + '">' + esc(db.appSettings.currency || '') + ' ' + fm(net) + '</b></div>' +
       warns.map(function (w) { return '<p class="sal-warn">⚠ ' + esc(w) + '</p>'; }).join('') +
-      '<p class="hint">Month = ' + DAYS + ' days · day rate = base / ' + DAYS + ' · hour rate = day rate / ' + fm(hpd) + '. Round-off only on Base Cleared Salary and Total OT (.90 and above goes up).</p>' +
-      '<div style="margin-top:12px"><button type="button" class="btn btn-primary" data-action="sal-apply"' + (ui.salApplied ? ' disabled' : '') + '>' + (ui.salApplied ? 'Records updated' : 'Apply to records (mark cleared)') + '</button></div></div>');
+      '<p class="hint">Month = ' + DAYS + ' days · day rate = base / ' + DAYS + ' · hour rate = day rate / ' + fm(hpd) + '. No rounding in between — only the final Net Salary is rounded (.90 and above goes up, below .90 is dropped). Only Not Cleared advances / deductions are taken.</p>' +
+      '<div style="margin-top:12px"><button type="button" class="btn btn-primary" data-action="sal-apply"' + (ui.salApplied ? ' disabled' : '') + '>' + (ui.salApplied ? 'Saved & records updated' : 'Save salary & update records') + '</button>' + (savedOf(mon, id) ? ' <button type="button" class="btn" data-action="sal-unsave">Discard saved values</button>' : '') + '</div>' + (savedOf(mon, id) ? '<p class="hint">Saved values exist for this month — Salary Report and Vouchers use these exact values.</p>' : '') + '</div>');
   }
   function cutRecords(coll, list, cut, empId, mon) {
     var rem = r2(cut), now = new Date().toISOString(), r = { full: 0, split: 0, created: 0 }, tag = ' — cut in ' + monthLabel(mon) + ' salary';
@@ -1299,11 +1333,22 @@
     }
     return r;
   }
+  function salCommit(e, mon) {
+    var S = salVals(), ts = r2(S.cleared + S.allowC + S.totOT);
+    if (!db.appSettings.salSaved) db.appSettings.salSaved = {};
+    db.appSettings.salSaved[mon + '|' + e.id] = { wd: S.worked, cl: S.cleared, al: S.allowC, hr: S.otN, sp: S.otS, to: S.totOT, ts: ts, ad: r2(S.adv + S.ded), adv: r2(S.adv), ded: r2(S.ded), ov: S.net, at: new Date().toISOString() };
+    save('appSettings');
+  }
+  function salUnsave() {
+    var id = $('#sal-emp').value, mon = $('#sal-month').value;
+    if (db.appSettings.salSaved && db.appSettings.salSaved[mon + '|' + id]) { delete db.appSettings.salSaved[mon + '|' + id]; save('appSettings'); }
+    toast('Saved values removed — fetched from records again.'); salFetch();
+  }
   function salApply() {
     var id = $('#sal-emp').value, mon = $('#sal-month').value, e = db.employees.find(function (x) { return x.id === id; });
     if (!e || !vm(mon)) { toast('Pick an employee and month first.', 'error'); return; }
     var adv = r2(sn('sal-adv')), ded = r2(sn('sal-ded'));
-    if (adv <= 0 && ded <= 0) { toast('Advance cut and deduction cut are both 0 — nothing to apply.', 'error'); return; }
+    if (adv <= 0 && ded <= 0) { salCommit(e, mon); ui.salApplied = true; salCalc(); toast('Salary saved — same values will show in the Salary Report and Vouchers.'); return; }
     var la = salPending('advances', id, mon), ld = salPending('deductions', id, mon), pa = sumAdv(la), pd = sumAdv(ld), lines = [], warn = false;
     function plan(label, cut, pend) {
       if (cut <= 0) return;
@@ -1322,7 +1367,8 @@
       var ra = adv > 0 ? cutRecords('advances', la, adv, id, mon) : null, rd = ded > 0 ? cutRecords('deductions', ld, ded, id, mon) : null;
       if (ra) { save('advances'); touch('advances', 'edit', ra.full + ra.split + ra.created, 'Salary cut for ' + e.name + ' (' + monthLabel(mon) + '): ' + fm(adv)); }
       if (rd) { save('deductions'); touch('deductions', 'edit', rd.full + rd.split + rd.created, 'Salary cut for ' + e.name + ' (' + monthLabel(mon) + '): ' + fm(ded)); }
-      ui.salApplied = true; salCalc(); toast('Records updated — cut amounts are Cleared, balance stays Not Cleared.');
+      salCommit(e, mon); 
+      ui.salApplied = true; salCalc(); toast('Records updated and salary saved — cut amounts are Cleared, balance stays Not Cleared.');
     });
   }
 
@@ -1387,12 +1433,12 @@
   }
   function repMon(view) { var m = vm(ui.f[view].month); return m || todayStr().slice(0, 7); }
   function renderAttSheet() {
-    var mon = repMon('attSheet'), box = $('#attSheet-body'), n = daysIn(mon), emps = repEmployees(mon);
+    var mon = repMon('attSheet'), box = $('#attSheet-body'), n = daysIn(mon), emps = repList('att', mon);
     syncFilterInputs('attSheet');
     if (!emps.length) { box.innerHTML = '<div class="card"><div class="card-body"><p class="hint">Add employees to generate the sheet.</p></div></div>'; return; }
     var manual = 0, h = '<th>No</th><th class="nm">Name</th>';
     for (var d = 1; d <= n; d++) h += '<th class="' + (holidayInfo(mon + '-' + pad(d)) ? 'hol' : '') + '">' + d + '</th>';
-    h += '<th class="tt">Total Leave</th><th class="tt">Normal OT hrs</th><th class="tt">Sunday OT hrs</th>';
+    h += '<th class="tt">Total Leave</th><th class="tt">Normal OT hrs</th><th class="tt">Sunday OT hrs</th><th class="no-print"></th>';
     var body = emps.map(function (e, i) {
       var a = attData(e, mon), r = '<td>' + (i + 1) + '</td><td class="nm">' + esc(e.name) + '</td>';
       a.cells.forEach(function (c) {
@@ -1401,12 +1447,12 @@
         var isL = /L/i.test(c.text);
         r += '<td class="' + (c.hol ? 'hol ' : '') + (c.manual ? 'man ' : '') + (isL ? 'lv' : '') + '" contenteditable="true" data-att="' + esc(e.id) + '|' + c.d + '" data-auto="' + esc(c.auto) + '" title="Click to edit (L, HL = half leave, or OT hours)">' + esc(c.text) + '</td>';
       });
-      return '<tr>' + r + '<td class="tt">' + (a.tot.leave || '-') + '</td><td class="tt">' + (a.tot.normal || '-') + '</td><td class="tt">' + (a.tot.special || '-') + '</td></tr>';
+      return '<tr>' + r + '<td class="tt">' + (a.tot.leave || '-') + '</td><td class="tt">' + (a.tot.normal || '-') + '</td><td class="tt">' + (a.tot.special || '-') + '</td><td class="no-print"><button type="button" class="link-btn" data-action="rep-hide" data-kind="att" data-id="' + esc(e.id) + '" title="Remove from this month\'s sheet">Remove</button></td></tr>';
     }).join('');
     box.innerHTML = repHead('Monthly Attendance, Leave & OT Sheet', mon) +
       '<p class="hint rep-legend"><strong>L</strong> = Leave, <strong>HL</strong> = half-day leave. Numbers = OT hours. Yellow columns = weekly off / holiday (OT there is Sunday OT). ' +
       '<span class="no-print">Click any cell to edit manually' + (manual ? ' — <strong>' + manual + '</strong> manual edit(s) this month' : '') + '. Clear a cell\'s text to blank it; type back the original to undo.</span></p>' +
-      '<div class="att-wrap"><table class="att-table"><thead><tr>' + h + '</tr></thead><tbody>' + body + '</tbody></table></div>';
+      hideBar('att', mon) + '<div class="att-wrap"><table class="att-table"><thead><tr>' + h + '</tr></thead><tbody>' + body + '</tbody></table></div>';
   }
   function attCellEdit(td) {
     var key = td.dataset.att.split('|'), id = key[0], day = key[1], mon = repMon('attSheet');
@@ -1420,19 +1466,32 @@
     else { ed[k] = ed[k] || {}; ed[k][day] = txt; }
     if (save('appSettings')) renderAttSheet();
   }
+  function hideBar(kind, mon) {
+    var n = hiddenOf(kind, mon).length;
+    return n ? '<p class="hint no-print"><strong>' + n + '</strong> employee(s) removed from this month\'s ' + (kind === 'att' ? 'sheet' : 'report') + '. <button type="button" class="link-btn" data-action="rep-unhide" data-kind="' + kind + '">Show all removed</button></p>' : '';
+  }
+  function repHide(kind, id, show) {
+    var mon = repMon(kind === 'att' ? 'attSheet' : 'salReport'), key = kind + '|' + mon;
+    if (!db.appSettings.reportHide) db.appSettings.reportHide = {};
+    if (show) delete db.appSettings.reportHide[key];
+    else { var l = hiddenOf(kind, mon).slice(); if (l.indexOf(id) < 0) l.push(id); db.appSettings.reportHide[key] = l; }
+    if (save('appSettings')) { renderCurrent(); toast(show ? 'All removed employees are back.' : 'Removed from this month only — use "Show all removed" to bring back.'); }
+  }
+  function pendAll(id) {
+    return r2(sumAdv(salPending('advances', id)) + sumAdv(salPending('deductions', id)));
+  }
   function salRowData(e, mon) {
-    var a = attData(e, mon).tot, ov = editsOf()['sal|' + mon + '|' + e.id] || {}, c = normCalc(db.appSettings.salaryCalc), base = Number(e.salary) || 0;
+    var a = attData(e, mon).tot, ov = editsOf()['sal|' + mon + '|' + e.id] || {}, c = normCalc(db.appSettings.salaryCalc), base = Number(e.salary) || 0, sv = savedOf(mon, e.id);
     var D = c.days, alw = Number(e.allowance) || 0, pdB = c.lb ? base / D : 0, pdA = c.la ? alw / D : 0, perHour = ((c.ob ? base : 0) + (c.oa ? alw : 0)) / D / c.hpd, has = function (k) { return Object.prototype.hasOwnProperty.call(ov, k); };
-    var autoWd = Math.max(0, r2(leaveCap(e, mon, D) - a.leave)), wd = has('wd') ? ov.wd : autoWd, leave = D - wd;
-    var autoCl = Math.max(0, roundRule(base - (D - autoWd) * pdB)), cl = has('cl') ? ov.cl : autoCl;
-    var hr = has('hr') ? ov.hr : a.normal, sp = has('sp') ? ov.sp : a.special;
-    var autoTo = roundRule(hr * perHour * c.mulN + sp * perHour * c.mulS), to = has('to') ? ov.to : autoTo;
-    var autoAl = Math.max(0, roundRule(alw - (D - autoWd) * pdA)), al = has('al') ? ov.al : autoAl, autoTs = r2(cl + al + to), ts = has('ts') ? ov.ts : autoTs;
-    var m2 = mon;
-    var autoAd = r2(db.advances.concat(db.deductions).filter(function (x) { return x.employeeId === e.id && String(x.date).slice(0, 7) === m2; })
-      .reduce(function (s, x) { return s + (Number(x.amount) || 0); }, 0));
-    var ad = has('ad') ? ov.ad : autoAd, autoOv = r2(ts - ad), ovr = has('ov') ? ov.ov : autoOv;
-    return { base: base, vals: { wd: wd, cl: cl, al: al, hr: hr, sp: sp, to: to, ts: ts, ad: ad, ov: ovr }, auto: { wd: autoWd, cl: autoCl, al: autoAl, hr: a.normal, sp: a.special, to: autoTo, ts: autoTs, ad: autoAd, ov: autoOv }, has: has, any: Object.keys(ov).length > 0 };
+    var autoWd = sv ? sv.wd : Math.max(0, r2(leaveCap(e, mon, D) - a.leave)), wd = has('wd') ? ov.wd : autoWd;
+    var autoCl = sv ? sv.cl : Math.max(0, r2(base - (D - autoWd) * pdB)), cl = has('cl') ? ov.cl : autoCl;
+    var aHr = sv ? sv.hr : a.normal, aSp = sv ? sv.sp : a.special;
+    var hr = has('hr') ? ov.hr : aHr, sp = has('sp') ? ov.sp : aSp;
+    var autoTo = sv && !has('hr') && !has('sp') ? sv.to : r2(hr * perHour * c.mulN + sp * perHour * c.mulS), to = has('to') ? ov.to : autoTo;
+    var autoAl = sv ? sv.al : Math.max(0, r2(alw - (D - autoWd) * pdA)), al = has('al') ? ov.al : autoAl, autoTs = r2(cl + al + to), ts = has('ts') ? ov.ts : autoTs;
+    var autoAd = sv ? sv.ad : pendAll(e.id);
+    var ad = has('ad') ? ov.ad : autoAd, autoOv = finalRound(r2(ts - ad)), ovr = has('ov') ? ov.ov : autoOv;
+    return { base: base, saved: !!sv, vals: { wd: wd, cl: cl, al: al, hr: hr, sp: sp, to: to, ts: ts, ad: ad, ov: ovr }, auto: { wd: autoWd, cl: autoCl, al: autoAl, hr: aHr, sp: aSp, to: autoTo, ts: autoTs, ad: autoAd, ov: autoOv }, has: has, any: Object.keys(ov).length > 0 };
   }
   var SAL_COLS = ['wd', 'cl', 'al', 'hr', 'sp', 'to', 'ts', 'ad', 'ov'];
   function renderSalReport() {
@@ -1440,7 +1499,7 @@
     syncFilterInputs('salReport');
     if (!ui.salUnlocked) { tools.classList.add('hidden'); box.innerHTML = ''; $('#salReport-settings').innerHTML = ''; lock.innerHTML = lockHtml(); return; }
     lock.innerHTML = ''; tools.classList.remove('hidden'); ensureCalcSet($('#salReport-settings'));
-    var mon = repMon('salReport'), emps = repEmployees(mon, true);
+    var mon = repMon('salReport'), emps = repList('sal', mon, true);
     if (!emps.length) { box.innerHTML = '<div class="card"><div class="card-body"><p class="hint">Add employees to generate the report.</p></div></div>'; return; }
     var tot = { cl: 0, al: 0, hr: 0, sp: 0, to: 0, ts: 0, ad: 0, ov: 0 }, manual = 0, missing = 0;
     var rows = emps.map(function (e) {
@@ -1449,13 +1508,13 @@
       var cells = SAL_COLS.map(function (k) {
         return '<td class="num"><input type="number" step="any" min="0" class="rep-in' + (r.has(k) ? ' man' : '') + '" data-sr="' + esc(e.id) + '|' + k + '" data-auto="' + r.auto[k] + '" value="' + r.vals[k] + '"></td>';
       }).join('');
-      return '<tr><td class="nm">' + esc(e.name) + (r.base ? '' : ' <span class="badge b-pending">No base salary</span>') + '</td><td>' + esc(monthLabel(mon)) + '</td>' + cells +
-        '<td class="no-print">' + (r.any ? '<button type="button" class="link-btn" data-action="sal-row-reset" data-id="' + esc(e.id) + '">Reset</button>' : '') + '</td></tr>';
+      return '<tr><td class="nm">' + esc(e.name) + (r.base ? '' : ' <span class="badge b-pending">No base salary</span>') + (r.saved ? ' <span class="badge b-cleared no-print">Saved</span>' : '') + '</td><td>' + esc(monthLabel(mon)) + '</td>' + cells +
+        '<td class="no-print">' + (r.any ? '<button type="button" class="link-btn" data-action="sal-row-reset" data-id="' + esc(e.id) + '">Reset</button> ' : '') + '<button type="button" class="link-btn" data-action="rep-hide" data-kind="sal" data-id="' + esc(e.id) + '" title="Remove from this month\'s report">Remove</button></td></tr>';
     }).join('');
     box.innerHTML = repHead('Monthly Salary Report', mon) +
       '<p class="hint no-print">Values come from the Attendance Sheet (leave / OT), base salaries and the salary-calculator rules (' + normCalc(db.appSettings.salaryCalc).days + '-day month, round-off on Cleared Salary and Total OT; employees who left are calculated up to their leaving date only). <strong>Advance</strong> = advances + deductions dated in this month. Any box can be edited manually' +
       (manual ? ' — <strong>' + manual + '</strong> manual value(s)' : '') + (missing ? '; <strong>' + missing + '</strong> employee(s) have no base salary yet' : '') + '. Amounts in ' + esc(db.appSettings.currency || '') + '.</p>' +
-      '<div class="att-wrap"><table class="rep-table"><thead><tr><th rowspan="2" class="nm">Name</th><th rowspan="2">Month</th><th rowspan="2">Worked Days</th><th rowspan="2">Monthly Cleared Salary</th><th rowspan="2">Allowance</th><th colspan="2">OT</th><th rowspan="2">Total OT</th><th rowspan="2">Total Salary</th><th rowspan="2">Advance</th><th rowspan="2">Overall Cleared Salary</th><th rowspan="2" class="no-print"></th></tr>' +
+      hideBar('sal', mon) + '<div class="att-wrap"><table class="rep-table"><thead><tr><th rowspan="2" class="nm">Name</th><th rowspan="2">Month</th><th rowspan="2">Worked Days</th><th rowspan="2">Monthly Cleared Salary</th><th rowspan="2">Allowance</th><th colspan="2">OT</th><th rowspan="2">Total OT</th><th rowspan="2">Total Salary</th><th rowspan="2">Advance</th><th rowspan="2">Overall Cleared Salary</th><th rowspan="2" class="no-print"></th></tr>' +
       '<tr><th>Hr</th><th>Spl</th></tr></thead><tbody>' + rows + '</tbody><tfoot><tr><td colspan="3"><strong>Total</strong></td><td class="num"><strong>' + fm(tot.cl) + '</strong></td><td class="num"><strong>' + fm(tot.al) + '</strong></td><td class="num"><strong>' + fm(tot.hr) + '</strong></td><td class="num"><strong>' + fm(tot.sp) + '</strong></td><td class="num"><strong>' + fm(tot.to) + '</strong></td><td class="num"><strong>' + fm(tot.ts) + '</strong></td><td class="num"><strong>' + fm(tot.ad) + '</strong></td><td class="num"><strong>' + fm(tot.ov) + '</strong></td><td class="no-print"></td></tr></tfoot></table></div>';
   }
   function salRepEdit(el) {
@@ -1490,7 +1549,7 @@
     for (i = 1; i <= n; i++) head.push(i);
     head.push('Total Leave', 'Normal OT hrs', 'Sunday OT hrs');
     var lines = [csvLine(head)];
-    repEmployees(mon).forEach(function (e, ix) {
+    repList('att', mon).forEach(function (e, ix) {
       var a = attData(e, mon);
       lines.push(csvLine([ix + 1, e.name].concat(a.cells.map(function (c) { return c.blocked ? '' : c.text; }), [a.tot.leave, a.tot.normal, a.tot.special])));
     });
@@ -1499,7 +1558,7 @@
   function salCsv() {
     if (!ui.salUnlocked) return;
     var mon = repMon('salReport'), lines = [csvLine(['Name', 'Month', 'Worked Days', 'Monthly Cleared Salary', 'Allowance', 'OT Hr', 'OT Spl', 'Total OT', 'Total Salary', 'Advance', 'Overall Cleared Salary'])];
-    repEmployees(mon, true).forEach(function (e) {
+    repList('sal', mon, true).forEach(function (e) {
       var r = salRowData(e, mon).vals; lines.push(csvLine([e.name, monthLabel(mon)].concat(SAL_COLS.map(function (k) { return r[k]; }))));
     });
     download('salary-report-' + mon + '.csv', '﻿' + lines.join('\r\n'), 'text/csv;charset=utf-8');
@@ -1591,8 +1650,8 @@
   }
   function salVRecalc(v) {
     v.m = v.m || {};
-    if (!v.m.gross) v.gross = String(r2(nn(v.cleared) + nn(v.allowance) + nn(v.overtime)));
-    if (!v.m.net) v.net = String(r2(nn(v.gross) - nn(v.deduction) - nn(v.advance)));
+    if (!v.m.gross) v.gross = String(r2(nn(v.basic) + nn(v.allowance) + nn(v.overtime)));
+    if (!v.m.net) v.net = String(finalRound(r2(nn(v.gross) - nn(v.deduction) - nn(v.advance))));
     if (!v.m.payable) v.payable = String(r2(nn(v.net)));
   }
   function salVoucherFor(e, mon, from, to) {
@@ -1601,11 +1660,12 @@
     var capTo = Math.min(to >= endMon ? (js > 1 ? Number(endMon.slice(8)) : D) : Math.min(D, td), lvD), inRange = Math.max(0, Math.min(D, capTo - (Math.max(fd, js) - 1))), lv = 0, nh = 0, sh = 0;
     attData(e, mon).cells.forEach(function (x) { if (!x.blocked && x.d >= fd && x.d <= td) { lv += x.lv; nh += x.nh; sh += x.sh; } });
     var wd = Math.max(0, r2(inRange - lv)), base = Number(e.salary) || 0, alw = Number(e.allowance) || 0, pdB = c.lb ? base / D : 0, pdA = c.la ? alw / D : 0, perHour = ((c.ob ? base : 0) + (c.oa ? alw : 0)) / D / c.hpd;
-    function within(x) { return x.employeeId === e.id && String(x.date) >= from && String(x.date) <= to; }
+    var sv = from <= mon + '-01' && to >= endMon ? savedOf(mon, e.id) : null;
     var v = vchNew('sal', {
-      name: String(e.name).toUpperCase(), desig: String(e.designation || '').toUpperCase(), month: mon3(mon), days: String(wd), basic: String(r2(base)), allowance: String(Math.max(0, roundRule(alw - (D - wd) * pdA))),
-      cleared: Math.max(0, roundRule(base - (D - wd) * pdB)), overtime: String(roundRule(nh * perHour * c.mulN + sh * perHour * c.mulS)),
-      deduction: String(sumAdv(db.deductions.filter(within))), advance: String(sumAdv(db.advances.filter(within)))
+      name: String(e.name).toUpperCase(), desig: String(e.designation || '').toUpperCase(), month: mon3(mon), full: String(r2(base)),
+      days: String(sv ? sv.wd : wd), allowance: String(sv ? sv.al : Math.max(0, r2(alw - (D - wd) * pdA))),
+      basic: String(sv ? sv.cl : Math.max(0, r2(base - (D - wd) * pdB))), overtime: String(sv ? sv.to : r2(nh * perHour * c.mulN + sh * perHour * c.mulS)),
+      deduction: String(sv ? sv.ded : sumAdv(salPending('deductions', e.id))), advance: String(sv ? sv.adv : sumAdv(salPending('advances', e.id)))
     });
     salVRecalc(v); return v;
   }
@@ -1727,8 +1787,9 @@
       var t = Object.assign({}, v, { m: Object.assign({}, v.m) }); t.m[f] = false; salVRecalc(t);
       if (r2(nn(val)) === r2(nn(t[f]))) v.m[f] = false;
     } else v[f] = val;
-    if (f === 'days' || f === 'basic') { var b = nn(v.basic); v.cleared = Math.max(0, roundRule(b - (D - nn(v.days)) * (b / D))); }
-    salVRecalc(v); ['gross', 'net', 'payable'].forEach(setIn);
+    if (f === 'basic') v.m.basic = true;
+    if (f === 'days' && nn(v.full) > 0 && !v.m.basic) { var b = nn(v.full), cc = normCalc(db.appSettings.salaryCalc); v.basic = String(Math.max(0, r2(cc.lb ? b - (D - nn(v.days)) * (b / D) : b))); }
+    salVRecalc(v); ['basic', 'gross', 'net', 'payable'].forEach(setIn);
   }
 
   /* ---- ZIP (store) + DOCX ---- */
@@ -2966,6 +3027,8 @@
         out[k].salaryDate = isDate(String(s.salaryDate || '')) ? String(s.salaryDate) : '';
         out[k].salaryCalc = normCalc(s.salaryCalc);
         out[k].reportEdits = normEdits(s.reportEdits);
+        out[k].salSaved = normSaved(s.salSaved);
+        out[k].reportHide = normHide(s.reportHide);
         out[k].voucher = normVoucher(s.voucher);
       } else {
         if (!Array.isArray(data[k])) throw new Error('"' + k + '" in this file is not a list — the backup looks damaged.');
@@ -3124,12 +3187,15 @@
       case 'att-reset': repResetMonth('att'); break;
       case 'sal-reset': repResetMonth('sal'); break;
       case 'sal-row-reset': repResetRow(el.dataset.id); break;
+      case 'rep-hide': repHide(el.dataset.kind, el.dataset.id, false); break;
+      case 'rep-unhide': repHide(el.dataset.kind, '', true); break;
       case 'sal-lock': ui.salUnlocked = false; ui.salInit = false; renderCurrent(); break;
       case 'sal-reload': salFetch(); break;
       case 'calc-reset': calcSettingsChanged(el, true); break;
       case 'sal-apply': salApply(); break;
       case 'sal-save-base': salSaveBase(el.dataset.id); break;
       case 'sal-save-all': salSaveAll(); break;
+      case 'sal-unsave': salUnsave(); break;
       case 'save-salary-date': saveSalaryDate(el, false); break;
       case 'clear-salary-date': saveSalaryDate(el, true); break;
       case 'save-menu': saveMenuLabels(false); break;
@@ -3326,7 +3392,7 @@
     db.appSettings.companyLogo = ''; if (!save('appSettings')) return;
     applyBranding(); renderCompanyCard(); toast('Logo removed — default logo restored.');
   }
-  var APP_VERSION = '20261127c';
+  var APP_VERSION = '20261210b';
   function staleCheck() {
     if (typeof document.getElementById !== 'function') return false;
     var meta = document.querySelector('meta[name="app-version"]');
